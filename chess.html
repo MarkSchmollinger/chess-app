@@ -3,23 +3,18 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Chess App</title>
+  <title>Chess App — Stockfish Edition</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     :root {
       --bg-primary: #1a1a2e; --bg-secondary: #16213e; --bg-panel: #0f3460;
       --accent: #e94560; --accent-hover: #ff6b81;
       --text-primary: #eaeaea; --text-secondary: #a0a0a0;
-      --square-light: #f0d9b5; --square-dark: #b58863;
-      --square-selected: #f7ec74;
-      --square-valid: rgba(155, 199, 0, 0.4);
-      --square-capture: rgba(255, 0, 0, 0.4);
-      --square-last-move: rgba(255, 255, 0, 0.3);
       --border-radius: 8px; --shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
     }
     body {
       font-family: 'Segoe UI', system-ui, sans-serif;
-      background: linear-gradient(135deg, var(--bg-primary) 0%, var(--bg-secondary) 100%);
+      background: linear-gradient(135deg, #0f0f1a 0%, #1a1a2e 50%, #16213e 100%);
       color: var(--text-primary); min-height: 100vh;
       display: flex; justify-content: center; align-items: center; padding: 20px;
     }
@@ -27,10 +22,16 @@
     header { text-align: center; margin-bottom: 24px; }
     header h1 {
       font-size: 2.5rem; margin-bottom: 4px;
-      background: linear-gradient(135deg, var(--accent), #ff6b81);
+      background: linear-gradient(135deg, #ffd700, #ff8c00, #e94560);
       -webkit-background-clip: text; -webkit-text-fill-color: transparent;
     }
     .subtitle { color: var(--text-secondary); }
+    .engine-status {
+      display: inline-block; padding: 4px 12px; border-radius: 20px;
+      font-size: 0.8rem; margin-top: 8px;
+    }
+    .engine-status.stockfish { background: #1a5a2a; color: #4caf50; }
+    .engine-status.fallback { background: #5a3a1a; color: #ff9800; }
     .game-layout {
       display: grid; grid-template-columns: minmax(320px, 600px) 300px;
       gap: 24px; justify-content: center; align-items: start;
@@ -48,40 +49,76 @@
     .player-details { flex: 1; display: flex; flex-direction: column; }
     .player-name { font-weight: 600; font-size: 1.1rem; }
     .player-captured { font-size: 1.2rem; letter-spacing: 2px; min-height: 1.4rem; }
-    .player-clock { font-size: 1.5rem; font-weight: 700; color: var(--accent); }
     .board-wrapper {
       position: relative; width: 100%; aspect-ratio: 1;
-      box-shadow: var(--shadow); border-radius: var(--border-radius); overflow: hidden;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.5); border-radius: var(--border-radius); overflow: hidden;
+      border: 4px solid #3d2817;
     }
     .board { display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr); width: 100%; height: 100%; }
     .square {
       display: flex; align-items: center; justify-content: center;
-      font-size: clamp(1.5rem, 5vw, 3rem); cursor: pointer;
-      user-select: none; position: relative; transition: background 0.1s;
+      font-size: clamp(2rem, 6vw, 3.5rem); cursor: pointer;
+      user-select: none; position: relative; transition: filter 0.1s;
     }
-    .square.light { background: var(--square-light); }
-    .square.dark { background: var(--square-dark); }
-    .square.selected { background: var(--square-selected) !important; }
+    /* Wood texture using layered gradients */
+    .square.light {
+      background:
+        repeating-linear-gradient(92deg, transparent, transparent 3px, rgba(139,90,43,0.03) 3px, rgba(139,90,43,0.03) 6px),
+        repeating-linear-gradient(88deg, transparent, transparent 5px, rgba(101,67,33,0.02) 5px, rgba(101,67,33,0.02) 10px),
+        linear-gradient(135deg, #f5deb3 0%, #deb887 50%, #f5deb3 100%);
+    }
+    .square.dark {
+      background:
+        repeating-linear-gradient(92deg, transparent, transparent 3px, rgba(60,30,10,0.08) 3px, rgba(60,30,10,0.08) 6px),
+        repeating-linear-gradient(88deg, transparent, transparent 5px, rgba(40,20,5,0.06) 5px, rgba(40,20,5,0.06) 10px),
+        linear-gradient(135deg, #8b5a2b 0%, #6b4423 50%, #8b5a2b 100%);
+    }
+    .square:hover { filter: brightness(1.1); }
+    .square.selected { filter: brightness(1.3) saturate(1.2); box-shadow: inset 0 0 0 3px #ffd700; }
     .square.valid-move::after {
-      content: ''; position: absolute; width: 30%; height: 30%;
-      border-radius: 50%; background: var(--square-valid);
+      content: ''; position: absolute; width: 25%; height: 25%;
+      border-radius: 50%; background: rgba(34, 139, 34, 0.5);
+      box-shadow: 0 0 8px rgba(34,139,34,0.5);
     }
     .square.valid-capture::after {
-      content: ''; position: absolute; width: 80%; height: 80%;
-      border-radius: 50%; border: 4px solid var(--square-capture); background: transparent;
+      content: ''; position: absolute; width: 85%; height: 85%;
+      border-radius: 50%; border: 4px solid rgba(220, 20, 60, 0.6);
+      box-shadow: 0 0 12px rgba(220,20,60,0.4);
     }
-    .square.last-move { background: var(--square-last-move) !important; }
-    .square.in-check { background: radial-gradient(circle, rgba(255,0,0,0.6) 0%, var(--square-light) 70%) !important; }
-    .square.dark.in-check { background: radial-gradient(circle, rgba(255,0,0,0.6) 0%, var(--square-dark) 70%) !important; }
-    .piece { pointer-events: none; filter: drop-shadow(2px 2px 2px rgba(0,0,0,0.3)); z-index: 1; }
-    .piece.white { color: #fff; text-shadow: 1px 1px 2px rgba(0,0,0,0.5); }
-    .piece.black { color: #1a1a1a; text-shadow: 1px 1px 2px rgba(255,255,255,0.2); }
+    .square.last-move { box-shadow: inset 0 0 0 3px rgba(255, 215, 0, 0.5); }
+    .square.in-check {
+      background: radial-gradient(circle, rgba(255,0,0,0.7) 0%, transparent 70%) !important;
+      animation: pulse-check 1s infinite;
+    }
+    @keyframes pulse-check {
+      0%, 100% { filter: brightness(1); }
+      50% { filter: brightness(1.3); }
+    }
+    .piece {
+      pointer-events: none; z-index: 1;
+      filter: drop-shadow(3px 3px 4px rgba(0,0,0,0.5));
+      transition: transform 0.1s;
+    }
+    .square:hover .piece { transform: scale(1.05); }
+    .piece.white {
+      color: #fff;
+      text-shadow:
+        1px 1px 0 #ccc, 2px 2px 0 #bbb, 3px 3px 0 #aaa,
+        4px 4px 0 #999, 5px 5px 8px rgba(0,0,0,0.5);
+    }
+    .piece.black {
+      color: #2a2a2a;
+      text-shadow:
+        1px 1px 0 #111, 2px 2px 0 #000, 3px 3px 3px rgba(0,0,0,0.5),
+        0 0 10px rgba(0,0,0,0.3);
+    }
     .sidebar { display: flex; flex-direction: column; gap: 16px; }
     .panel { background: var(--bg-panel); border-radius: var(--border-radius); padding: 16px; box-shadow: var(--shadow); }
     .panel h3 { font-size: 0.9rem; text-transform: uppercase; letter-spacing: 1px; color: var(--text-secondary); margin-bottom: 12px; }
     .status-text { font-size: 1.1rem; font-weight: 500; padding: 8px; background: var(--bg-secondary); border-radius: 4px; text-align: center; }
     .status-text.check { color: var(--accent); font-weight: 700; }
     .status-text.game-over { color: #4caf50; font-weight: 700; }
+    .status-text.thinking { color: #ffd700; }
     .setting-group { margin-bottom: 12px; }
     .setting-group label { display: block; font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 4px; }
     .setting-group select {
@@ -89,9 +126,9 @@
       color: var(--text-primary); border: 1px solid var(--bg-panel);
       border-radius: 4px; font-size: 0.95rem; cursor: pointer;
     }
-    .btn { padding: 10px 20px; border: none; border-radius: 4px; font-size: 1rem; font-weight: 600; cursor: pointer; }
-    .btn-primary { width: 100%; background: var(--accent); color: white; }
-    .btn-primary:hover { background: var(--accent-hover); }
+    .btn { padding: 10px 20px; border: none; border-radius: 4px; font-size: 1rem; font-weight: 600; cursor: pointer; transition: all 0.2s; }
+    .btn-primary { width: 100%; background: linear-gradient(135deg, var(--accent), #ff6b81); color: white; }
+    .btn-primary:hover { background: linear-gradient(135deg, var(--accent-hover), #ff8fa3); transform: translateY(-1px); }
     .move-list {
       max-height: 200px; overflow-y: auto; display: grid;
       grid-template-columns: auto 1fr 1fr; gap: 4px 8px;
@@ -105,8 +142,9 @@
     .captured-pieces { font-size: 1.3rem; letter-spacing: 2px; }
     .dialog-overlay {
       position: fixed; top: 0; left: 0; width: 100%; height: 100%;
-      background: rgba(0, 0, 0, 0.7); display: flex;
+      background: rgba(0, 0, 0, 0.8); display: flex;
       justify-content: center; align-items: center; z-index: 1000;
+      backdrop-filter: blur(4px);
     }
     .dialog-overlay.hidden { display: none; }
     .dialog { background: var(--bg-panel); padding: 32px; border-radius: var(--border-radius); box-shadow: var(--shadow); text-align: center; max-width: 400px; }
@@ -116,9 +154,9 @@
     .promotion-btn {
       width: 64px; height: 64px; font-size: 2.5rem; background: var(--bg-secondary);
       border: 2px solid var(--accent); border-radius: var(--border-radius);
-      cursor: pointer; color: var(--text-primary);
+      cursor: pointer; color: var(--text-primary); transition: all 0.2s;
     }
-    .promotion-btn:hover { background: var(--accent); }
+    .promotion-btn:hover { background: var(--accent); transform: scale(1.1); }
     footer { text-align: center; margin-top: 24px; color: var(--text-secondary); font-size: 0.85rem; }
     @media (max-width: 900px) {
       .game-layout { grid-template-columns: 1fr; }
@@ -130,14 +168,15 @@
   <div class="container">
     <header>
       <h1>♔ Chess App</h1>
-      <p class="subtitle">Play against the computer</p>
+      <p class="subtitle">Powered by Stockfish</p>
+      <span id="engine-status" class="engine-status fallback">Loading engine...</span>
     </header>
     <main class="game-layout">
       <section class="board-section">
         <div class="player-info">
           <div class="player-avatar">🤖</div>
           <div class="player-details">
-            <span class="player-name" id="top-player-name">Bot</span>
+            <span class="player-name" id="top-player-name">Stockfish</span>
             <span class="player-captured" id="top-captured"></span>
           </div>
         </div>
@@ -160,11 +199,11 @@
         <div class="panel">
           <h3>New Game</h3>
           <div class="setting-group">
-            <label for="difficulty">Bot Difficulty:</label>
+            <label for="difficulty">Stockfish Level:</label>
             <select id="difficulty">
-              <option value="easy">Easy</option>
-              <option value="medium" selected>Medium</option>
-              <option value="hard">Hard</option>
+              <option value="easy">Casual (depth 8)</option>
+              <option value="medium" selected>Club (depth 14)</option>
+              <option value="hard">Expert (depth 18)</option>
             </select>
           </div>
           <div class="setting-group">
@@ -219,51 +258,10 @@
   </div>
 
   <script>
-  // ============ CHESS ENGINE ============
+  // ============ CHESS ENGINE (move validation & game state) ============
   const WHITE = 'w';
   const BLACK = 'b';
   const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
-  const PIECE_VALUES = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 20000 };
-
-  const PAWN_PST = [
-    [0,0,0,0,0,0,0,0],[50,50,50,50,50,50,50,50],[10,10,20,30,30,20,10,10],
-    [5,5,10,25,25,10,5,5],[0,0,0,20,20,0,0,0],[5,-5,-10,0,0,-10,-5,5],
-    [5,10,10,-20,-20,10,10,5],[0,0,0,0,0,0,0,0]
-  ];
-  const KNIGHT_PST = [
-    [-50,-40,-30,-30,-30,-30,-40,-50],[-40,-20,0,0,0,0,-20,-40],
-    [-30,0,10,15,15,10,0,-30],[-30,5,15,20,20,15,5,-30],
-    [-30,0,15,20,20,15,0,-30],[-30,5,10,15,15,10,5,-30],
-    [-40,-20,0,5,5,0,-20,-40],[-50,-40,-30,-30,-30,-30,-40,-50]
-  ];
-  const BISHOP_PST = [
-    [-20,-10,-10,-10,-10,-10,-10,-20],[-10,0,0,0,0,0,0,-10],
-    [-10,0,5,10,10,5,0,-10],[-10,5,5,10,10,5,5,-10],
-    [-10,0,10,10,10,10,0,-10],[-10,10,10,10,10,10,10,-10],
-    [-10,5,0,0,0,0,5,-10],[-20,-10,-10,-10,-10,-10,-10,-20]
-  ];
-  const ROOK_PST = [
-    [0,0,0,0,0,0,0,0],[5,10,10,10,10,10,10,5],[-5,0,0,0,0,0,0,-5],
-    [-5,0,0,0,0,0,0,-5],[-5,0,0,0,0,0,0,-5],[-5,0,0,0,0,0,0,-5],
-    [-5,0,0,0,0,0,0,-5],[0,0,0,5,5,0,0,0]
-  ];
-  const QUEEN_PST = [
-    [-20,-10,-10,-5,-5,-10,-10,-20],[-10,0,0,0,0,0,0,-10],
-    [-10,0,5,5,5,5,0,-10],[-5,0,5,5,5,5,0,-5],[0,0,5,5,5,5,0,-5],
-    [-10,5,5,5,5,5,0,-10],[-10,0,5,0,0,0,0,-10],[-20,-10,-10,-5,-5,-10,-10,-20]
-  ];
-  const KING_PST_MID = [
-    [-30,-40,-40,-50,-50,-40,-40,-30],[-30,-40,-40,-50,-50,-40,-40,-30],
-    [-30,-40,-40,-50,-50,-40,-40,-30],[-30,-40,-40,-50,-50,-40,-40,-30],
-    [-20,-30,-30,-40,-40,-30,-30,-20],[-10,-20,-20,-20,-20,-20,-20,-10],
-    [20,20,0,0,0,0,20,20],[20,30,10,0,0,10,30,20]
-  ];
-  const KING_PST_END = [
-    [-50,-40,-30,-20,-20,-30,-40,-50],[-30,-20,-10,0,0,-10,-20,-30],
-    [-30,-10,20,30,30,20,-10,-30],[-30,-10,30,40,40,30,-10,-30],
-    [-30,-10,30,40,40,30,-10,-30],[-30,-10,20,30,30,20,-10,-30],
-    [-30,-30,0,0,0,0,-30,-30],[-50,-30,-30,-30,-30,-30,-30,-50]
-  ];
 
   class ChessGame {
     constructor() { this.reset(); }
@@ -643,31 +641,32 @@
       return { over: false, inCheck, legalMoves };
     }
 
-    evaluate() {
-      let score = 0, nonPawnMaterial = 0;
-      for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
-        const piece = this.board[r][c];
-        if (!piece) continue;
-        const value = PIECE_VALUES[piece.type];
-        if (piece.type !== 'p' && piece.type !== 'k') nonPawnMaterial += value;
-      }
-      for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
-        const piece = this.board[r][c];
-        if (!piece) continue;
-        const value = PIECE_VALUES[piece.type];
-        let pst;
-        switch (piece.type) {
-          case 'p': pst = PAWN_PST; break;
-          case 'n': pst = KNIGHT_PST; break;
-          case 'b': pst = BISHOP_PST; break;
-          case 'r': pst = ROOK_PST; break;
-          case 'q': pst = QUEEN_PST; break;
-          case 'k': pst = nonPawnMaterial < 1500 ? KING_PST_END : KING_PST_MID; break;
+    getFEN() {
+      let fen = '';
+      for (let r = 0; r < 8; r++) {
+        let empty = 0;
+        for (let c = 0; c < 8; c++) {
+          const p = this.board[r][c];
+          if (!p) empty++;
+          else {
+            if (empty > 0) { fen += empty; empty = 0; }
+            fen += p.color === WHITE ? p.type.toUpperCase() : p.type;
+          }
         }
-        const pstRow = piece.color === WHITE ? 7 - r : r;
-        score += piece.color === WHITE ? value + pst[pstRow][c] : -(value + pst[pstRow][c]);
+        if (empty > 0) fen += empty;
+        if (r < 7) fen += '/';
       }
-      return score;
+      fen += ' ' + this.turn;
+      let castling = '';
+      if (this.castling.wK) castling += 'K';
+      if (this.castling.wQ) castling += 'Q';
+      if (this.castling.bK) castling += 'k';
+      if (this.castling.bQ) castling += 'q';
+      fen += ' ' + (castling || '-');
+      fen += ' ' + (this.enPassant ? ChessGame.coordsToAlgebraic(this.enPassant.row, this.enPassant.col) : '-');
+      fen += ' ' + this.halfMoveClock;
+      fen += ' ' + this.fullMoveNumber;
+      return fen;
     }
 
     moveToSAN(move) {
@@ -688,90 +687,113 @@
       }
       return san;
     }
+
+    // Find a legal move matching from/to in algebraic notation (e.g., "e2e4")
+    findMoveByUCI(uci) {
+      if (!uci || uci.length < 4) return null;
+      const fromSq = uci.substring(0, 2);
+      const toSq = uci.substring(2, 4);
+      const promotion = uci.length > 4 ? uci[4] : null;
+      const [fromRow, fromCol] = ChessGame.algebraicToCoords(fromSq);
+      const [toRow, toCol] = ChessGame.algebraicToCoords(toSq);
+      const legalMoves = this.getLegalMoves(this.turn);
+      return legalMoves.find(m =>
+        m.from[0] === fromRow && m.from[1] === fromCol &&
+        m.to[0] === toRow && m.to[1] === toCol &&
+        (promotion ? m.promotion === promotion : !m.promotion)
+      ) || null;
+    }
   }
 
-  // ============ BOT AI ============
-  class ChessBot {
-    constructor(difficulty = 'medium') { this.difficulty = difficulty; }
+  // ============ FALLBACK BOT (improved minimax) ============
+  const PIECE_VALUES = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 20000 };
+  const PAWN_PST = [
+    [0,0,0,0,0,0,0,0],[50,50,50,50,50,50,50,50],[10,10,20,30,30,20,10,10],
+    [5,5,10,25,25,10,5,5],[0,0,0,20,20,0,0,0],[5,-5,-10,0,0,-10,-5,5],
+    [5,10,10,-20,-20,10,10,5],[0,0,0,0,0,0,0,0]
+  ];
+  const KNIGHT_PST = [
+    [-50,-40,-30,-30,-30,-30,-40,-50],[-40,-20,0,0,0,0,-20,-40],
+    [-30,0,10,15,15,10,0,-30],[-30,5,15,20,20,15,5,-30],
+    [-30,0,15,20,20,15,0,-30],[-30,5,10,15,15,10,5,-30],
+    [-40,-20,0,5,5,0,-20,-40],[-50,-40,-30,-30,-30,-30,-40,-50]
+  ];
+
+  class FallbackBot {
+    constructor(difficulty = 'medium') {
+      this.difficulty = difficulty;
+      this.depths = { easy: 1, medium: 2, hard: 3 };
+    }
 
     getMove(game) {
       const legalMoves = game.getLegalMoves(game.turn);
       if (legalMoves.length === 0) return null;
-      switch (this.difficulty) {
-        case 'easy': return legalMoves[Math.floor(Math.random() * legalMoves.length)];
-        case 'medium': return this.getMediumMove(game, legalMoves);
-        case 'hard': return this.getHardMove(game, legalMoves);
-        default: return legalMoves[Math.floor(Math.random() * legalMoves.length)];
+      if (this.difficulty === 'easy') {
+        return legalMoves[Math.floor(Math.random() * legalMoves.length)];
       }
+      return this.minimaxRoot(game, legalMoves, this.depths[this.difficulty] || 2);
     }
 
-    getMediumMove(game, legalMoves) {
-      const maximizingColor = game.turn;
-      const scoredMoves = [];
-      for (const move of legalMoves) {
-        const undo = game.makeMoveInternal(move);
-        const score = game.evaluate();
-        game.undoMoveInternal(undo);
-        const adjustedScore = maximizingColor === 'w' ? score : -score;
-        scoredMoves.push({ move, score: adjustedScore });
+    evaluate(game) {
+      let score = 0;
+      for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+        const p = game.board[r][c];
+        if (!p) continue;
+        let pst = 0;
+        if (p.type === 'p') pst = PAWN_PST[p.color === 'w' ? 7-r : r][c];
+        else if (p.type === 'n') pst = KNIGHT_PST[p.color === 'w' ? 7-r : r][c];
+        score += p.color === 'w' ? PIECE_VALUES[p.type] + pst : -(PIECE_VALUES[p.type] + pst);
       }
-      scoredMoves.sort((a, b) => b.score - a.score);
-      const topN = Math.min(3, scoredMoves.length);
-      return scoredMoves[Math.floor(Math.random() * topN)].move;
+      return score;
     }
 
-    getHardMove(game, legalMoves) {
+    minimaxRoot(game, moves, depth) {
       const maximizingColor = game.turn;
-      const scoredMoves = [];
-      const depth = 2;
-      for (const move of legalMoves) {
+      let bestScore = -Infinity;
+      let bestMoves = [];
+      for (const move of moves) {
         const undo = game.makeMoveInternal(move);
         game.turn = game.turn === 'w' ? 'b' : 'w';
         const score = this.minimax(game, depth - 1, -Infinity, Infinity, false, maximizingColor);
         game.undoMoveInternal(undo);
         game.turn = maximizingColor;
-        scoredMoves.push({ move, score });
+        if (score > bestScore) { bestScore = score; bestMoves = [move]; }
+        else if (score === bestScore) bestMoves.push(move);
       }
-      scoredMoves.sort((a, b) => maximizingColor === 'w' ? b.score - a.score : a.score - b.score);
-      const topN = Math.min(2, scoredMoves.length);
-      return scoredMoves[Math.floor(Math.random() * topN)].move;
+      return bestMoves[Math.floor(Math.random() * bestMoves.length)];
     }
 
     minimax(game, depth, alpha, beta, maximizing, maximizingColor) {
       if (depth === 0) {
-        const score = game.evaluate();
+        const score = this.evaluate(game);
         return maximizingColor === 'w' ? score : -score;
       }
-      const legalMoves = game.getLegalMoves(game.turn);
-      if (legalMoves.length === 0) {
-        if (game.inCheck(game.turn)) {
-          return game.turn === maximizingColor ? -100000 + depth : 100000 - depth;
-        }
+      const moves = game.getLegalMoves(game.turn);
+      if (moves.length === 0) {
+        if (game.inCheck(game.turn)) return game.turn === maximizingColor ? -100000 + depth : 100000 - depth;
         return 0;
       }
       if (maximizing) {
         let maxEval = -Infinity;
-        for (const move of legalMoves) {
+        for (const move of moves) {
           const undo = game.makeMoveInternal(move);
           game.turn = game.turn === 'w' ? 'b' : 'w';
-          const evalScore = this.minimax(game, depth - 1, alpha, beta, false, maximizingColor);
+          maxEval = Math.max(maxEval, this.minimax(game, depth - 1, alpha, beta, false, maximizingColor));
           game.undoMoveInternal(undo);
           game.turn = game.turn === 'w' ? 'b' : 'w';
-          maxEval = Math.max(maxEval, evalScore);
-          alpha = Math.max(alpha, evalScore);
+          alpha = Math.max(alpha, maxEval);
           if (beta <= alpha) break;
         }
         return maxEval;
       } else {
         let minEval = Infinity;
-        for (const move of legalMoves) {
+        for (const move of moves) {
           const undo = game.makeMoveInternal(move);
           game.turn = game.turn === 'w' ? 'b' : 'w';
-          const evalScore = this.minimax(game, depth - 1, alpha, beta, true, maximizingColor);
+          minEval = Math.min(minEval, this.minimax(game, depth - 1, alpha, beta, true, maximizingColor));
           game.undoMoveInternal(undo);
           game.turn = game.turn === 'w' ? 'b' : 'w';
-          minEval = Math.min(minEval, evalScore);
-          beta = Math.min(beta, evalScore);
+          beta = Math.min(beta, minEval);
           if (beta <= alpha) break;
         }
         return minEval;
@@ -779,11 +801,107 @@
     }
   }
 
+  // ============ STOCKFISH SERVICE ============
+  class StockfishService {
+    constructor() {
+      this.stockfish = null;
+      this.ready = false;
+      this.initialized = false;
+      this.messageQueue = [];
+      this.currentRequest = null;
+    }
+
+    async init() {
+      return new Promise((resolve, reject) => {
+        // Try to load Stockfish from CDN
+        const script = document.createElement('script');
+        script.src = 'https://cdn.jsdelivr.net/npm/stockfish@16.1.0/src/stockfish.js';
+        script.onload = () => {
+          try {
+            // stockfish.js creates a global Stockfish worker factory
+            if (typeof Stockfish !== 'undefined') {
+              this.stockfish = new Stockfish();
+              this.setupHandlers();
+              resolve();
+            } else {
+              reject(new Error('Stockfish not found after load'));
+            }
+          } catch (e) {
+            reject(e);
+          }
+        };
+        script.onerror = () => reject(new Error('Failed to load Stockfish from CDN'));
+        document.head.appendChild(script);
+        // Timeout after 10 seconds
+        setTimeout(() => reject(new Error('Stockfish load timeout')), 10000);
+      });
+    }
+
+    setupHandlers() {
+      this.stockfish.onmessage = (event) => {
+        const msg = event.data;
+        if (typeof msg === 'string') {
+          this.handleMessage(msg);
+        }
+      };
+      this.stockfish.onerror = (err) => {
+        console.error('Stockfish error:', err);
+      };
+    }
+
+    handleMessage(msg) {
+      if (msg === 'uciok') {
+        this.stockfish.postMessage('isready');
+      } else if (msg === 'readyok') {
+        this.ready = true;
+        this.initialized = true;
+        // Process queued requests
+        if (this.currentRequest) {
+          this.currentRequest.resolve();
+          this.currentRequest = null;
+        }
+      } else if (msg.startsWith('bestmove')) {
+        const parts = msg.split(' ');
+        const bestMove = parts[1];
+        if (this.pendingResolve) {
+          this.pendingResolve(bestMove);
+          this.pendingResolve = null;
+        }
+      }
+    }
+
+    async ensureReady() {
+      if (this.ready) return;
+      return new Promise((resolve, reject) => {
+        this.currentRequest = { resolve, reject };
+        this.stockfish.postMessage('uci');
+        setTimeout(() => reject(new Error('Stockfish init timeout')), 5000);
+      });
+    }
+
+    async getBestMove(fen, depth = 14) {
+      await this.ensureReady();
+      return new Promise((resolve, reject) => {
+        this.pendingResolve = resolve;
+        this.stockfish.postMessage(`position fen ${fen}`);
+        this.stockfish.postMessage(`go depth ${depth}`);
+        setTimeout(() => {
+          if (this.pendingResolve) {
+            this.pendingResolve = null;
+            reject(new Error('Stockfish move timeout'));
+          }
+        }, 30000);
+      });
+    }
+  }
+
   // ============ APP ============
   class ChessApp {
     constructor() {
       this.game = new ChessGame();
-      this.bot = null;
+      this.stockfish = new StockfishService();
+      this.fallbackBot = null;
+      this.useStockfish = false;
       this.selectedSquare = null;
       this.legalMoves = [];
       this.playerColor = 'w';
@@ -791,6 +909,7 @@
       this.gameActive = false;
       this.pendingPromotion = null;
       this.lastMove = null;
+      this.thinking = false;
       this.pieceSymbols = {
         w: { k: '♔', q: '♕', r: '♖', b: '♗', n: '♘', p: '♙' },
         b: { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' }
@@ -798,10 +917,26 @@
       this.init();
     }
 
-    init() {
+    async init() {
       this.createBoard();
       this.attachEventListeners();
       this.updateBoard();
+      await this.initializeEngine();
+    }
+
+    async initializeEngine() {
+      const statusEl = document.getElementById('engine-status');
+      try {
+        await this.stockfish.init();
+        this.useStockfish = true;
+        statusEl.textContent = '✓ Stockfish ready';
+        statusEl.className = 'engine-status stockfish';
+      } catch (e) {
+        console.warn('Stockfish failed to load, using fallback:', e.message);
+        this.useStockfish = false;
+        statusEl.textContent = '⚠ Using built-in engine';
+        statusEl.className = 'engine-status fallback';
+      }
     }
 
     createBoard() {
@@ -821,7 +956,7 @@
     attachEventListeners() {
       document.getElementById('board').addEventListener('click', (e) => {
         const square = e.target.closest('.square');
-        if (!square || !this.gameActive) return;
+        if (!square || !this.gameActive || this.thinking) return;
         this.handleSquareClick(parseInt(square.dataset.row), parseInt(square.dataset.col));
       });
       document.getElementById('new-game-btn').addEventListener('click', () => this.startNewGame());
@@ -839,13 +974,15 @@
       this.playerColor = document.getElementById('player-color').value;
       this.botColor = this.playerColor === 'w' ? 'b' : 'w';
       this.game = new ChessGame();
-      this.bot = new ChessBot(difficulty);
+      this.fallbackBot = new FallbackBot(difficulty);
+      this.difficulty = difficulty;
       this.selectedSquare = null;
       this.legalMoves = [];
       this.pendingPromotion = null;
       this.lastMove = null;
       this.gameActive = true;
-      document.getElementById('top-player-name').textContent = this.botColor === 'b' ? 'Bot (Black)' : 'Bot (White)';
+      this.thinking = false;
+      document.getElementById('top-player-name').textContent = this.useStockfish ? 'Stockfish' : 'Bot';
       document.getElementById('move-list').innerHTML = '<p class="empty-message">No moves yet</p>';
       document.getElementById('captured-by-user').textContent = '';
       document.getElementById('captured-by-bot').textContent = '';
@@ -861,7 +998,7 @@
     }
 
     handleSquareClick(row, col) {
-      if (!this.gameActive || this.game.turn !== this.playerColor) return;
+      if (!this.gameActive || this.game.turn !== this.playerColor || this.thinking) return;
       const piece = this.game.getPiece(row, col);
       if (this.selectedSquare) {
         const move = this.legalMoves.find(m => m.to[0] === row && m.to[1] === col);
@@ -913,16 +1050,44 @@
       setTimeout(() => this.makeBotMove(), 300);
     }
 
-    makeBotMove() {
-      if (!this.gameActive || this.game.turn === this.playerColor) return;
-      const move = this.bot.getMove(this.game);
+    async makeBotMove() {
+      if (!this.gameActive || this.game.turn === this.playerColor || this.thinking) return;
+      this.thinking = true;
+      this.updateStatus();
+
+      let move = null;
+      if (this.useStockfish) {
+        try {
+          const depths = { easy: 8, medium: 14, hard: 18 };
+          const depth = depths[this.difficulty] || 14;
+          const fen = this.game.getFEN();
+          const uciMove = await this.stockfish.getBestMove(fen, depth);
+          move = this.game.findMoveByUCI(uciMove);
+          if (!move) {
+            console.warn('Stockfish returned invalid move:', uciMove, 'falling back');
+            move = this.fallbackBot.getMove(this.game);
+          }
+        } catch (e) {
+          console.warn('Stockfish error, using fallback:', e.message);
+          this.useStockfish = false;
+          document.getElementById('engine-status').textContent = '⚠ Using built-in engine';
+          document.getElementById('engine-status').className = 'engine-status fallback';
+          move = this.fallbackBot.getMove(this.game);
+        }
+      } else {
+        move = this.fallbackBot.getMove(this.game);
+      }
+
+      this.thinking = false;
       if (!move) return;
+
       this.game.makeMove(move);
       this.lastMove = move;
       this.updateBoard();
       this.updateMoveList();
       this.updateCapturedPieces();
       this.updateStatus();
+
       const status = this.game.getGameStatus();
       if (status.over) this.endGame(status);
     }
@@ -970,6 +1135,11 @@
       const statusEl = document.getElementById('game-status');
       const status = this.game.getGameStatus();
       statusEl.className = 'status-text';
+      if (this.thinking) {
+        statusEl.classList.add('thinking');
+        statusEl.textContent = this.useStockfish ? 'Stockfish is thinking...' : 'Bot is thinking...';
+        return;
+      }
       if (status.over) {
         statusEl.classList.add('game-over');
         if (status.result === 'draw') statusEl.textContent = `Draw (${status.reason})`;
@@ -978,7 +1148,7 @@
         statusEl.classList.add('check');
         statusEl.textContent = this.game.turn === this.playerColor ? 'Your turn — Check!' : 'Bot turn — Check!';
       } else {
-        statusEl.textContent = this.game.turn === this.playerColor ? 'Your turn' : 'Bot is thinking...';
+        statusEl.textContent = this.game.turn === this.playerColor ? 'Your turn' : 'Bot turn';
       }
     }
 
@@ -1034,7 +1204,7 @@
         titleEl.textContent = 'Draw';
         reasonEl.textContent = `Game ended in a draw: ${status.reason}`;
       } else {
-        titleEl.textContent = `${status.result === this.playerColor ? 'You' : 'Bot'} wins!`;
+        titleEl.textContent = `${status.result === this.playerColor ? 'You' : 'Stockfish'} wins!`;
         reasonEl.textContent = 'Checkmate';
       }
       document.getElementById('gameover-dialog').classList.remove('hidden');
