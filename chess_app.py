@@ -1,0 +1,594 @@
+#!/usr/bin/env python3
+"""
+Chess App — Python desktop version
+Uses python-chess for full rule support and Stockfish for strong bot moves.
+"""
+
+import sys
+import threading
+import queue
+
+try:
+    import chess
+    import chess.engine
+except ImportError:
+    print("Missing dependency. Installing python-chess...")
+    import subprocess
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "python-chess"])
+    import chess
+    import chess.engine
+
+import tkinter as tk
+from tkinter import ttk, messagebox
+
+# Piece symbols for display
+PIECE_SYMBOLS = {
+    chess.PAWN: {"w": "♙", "b": "♟"},
+    chess.KNIGHT: {"w": "♘", "b": "♞"},
+    chess.BISHOP: {"w": "♗", "b": "♝"},
+    chess.ROOK: {"w": "♖", "b": "♜"},
+    chess.QUEEN: {"w": "♕", "b": "♛"},
+    chess.KING: {"w": "♔", "b": "♚"},
+}
+
+# Simple fallback bot using minimax (used when Stockfish is not available)
+class SimpleBot:
+    """Fallback bot: minimax with alpha-beta pruning."""
+
+    PIECE_VALUES = {
+        chess.PAWN: 100, chess.KNIGHT: 320, chess.BISHOP: 330,
+        chess.ROOK: 500, chess.QUEEN: 900, chess.KING: 0,
+    }
+
+    def __init__(self, difficulty="medium"):
+        self.difficulty = difficulty
+        self.depths = {"easy": 1, "medium": 2, "hard": 3}
+
+    def get_move(self, board):
+        legal_moves = list(board.legal_moves)
+        if not legal_moves:
+            return None
+
+        if self.difficulty == "easy":
+            import random
+            return random.choice(legal_moves)
+
+        depth = self.depths.get(self.difficulty, 2)
+        return self._search_root(board, legal_moves, depth)
+
+    def _evaluate(self, board):
+        score = 0
+        for square, piece in board.piece_map().items():
+            value = self.PIECE_VALUES[piece.piece_type]
+            if piece.color == chess.WHITE:
+                score += value
+            else:
+                score -= value
+        return score
+
+    def _search_root(self, board, moves, depth):
+        maximizing = board.turn == chess.WHITE
+        best_score = float("-inf") if maximizing else float("inf")
+        best_moves = []
+
+        for move in moves:
+            board.push(move)
+            score = self._minimax(board, depth - 1, float("-inf"), float("inf"), not maximizing)
+            board.pop()
+
+            if maximizing:
+                if score > best_score:
+                    best_score = score
+                    best_moves = [move]
+                elif score == best_score:
+                    best_moves.append(move)
+            else:
+                if score < best_score:
+                    best_score = score
+                    best_moves = [move]
+                elif score == best_score:
+                    best_moves.append(move)
+
+        import random
+        return random.choice(best_moves) if best_moves else moves[0]
+
+    def _minimax(self, board, depth, alpha, beta, maximizing):
+        if depth == 0 or board.is_game_over():
+            return self._evaluate(board)
+
+        if maximizing:
+            max_eval = float("-inf")
+            for move in board.legal_moves:
+                board.push(move)
+                max_eval = max(max_eval, self._minimax(board, depth - 1, alpha, beta, False))
+                board.pop()
+                alpha = max(alpha, max_eval)
+                if beta <= alpha:
+                    break
+            return max_eval
+        else:
+            min_eval = float("inf")
+            for move in board.legal_moves:
+                board.push(move)
+                min_eval = min(min_eval, self._minimax(board, depth - 1, alpha, beta, True))
+                board.pop()
+                beta = min(beta, min_eval)
+                if beta <= alpha:
+                    break
+            return min_eval
+
+
+class ChessApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Chess App")
+        self.root.geometry("900x700")
+        self.root.configure(bg="#1a1a2e")
+
+        self.board = chess.Board()
+        self.player_color = chess.WHITE
+        self.bot_color = chess.BLACK
+        self.selected_square = None
+        self.legal_moves = []
+        self.game_active = False
+        self.thinking = False
+        self.move_queue = queue.Queue()
+
+        # Engine state
+        self.stockfish_engine = None
+        self.simple_bot = SimpleBot("medium")
+        self.use_stockfish = False
+        self.difficulty = "medium"
+
+        self._setup_ui()
+        self._check_stockfish()
+        self._create_board()
+        self._update_board()
+
+    def _setup_ui(self):
+        main = ttk.Frame(self.root, padding=10)
+        main.pack(fill=tk.BOTH, expand=True)
+
+        # Header
+        header = tk.Frame(main, bg="#1a1a2e")
+        header.pack(fill=tk.X, pady=(0, 10))
+        title = tk.Label(header, text="♔ Chess App", font=("Segoe UI", 24, "bold"),
+                         bg="#1a1a2e", fg="#e94560")
+        title.pack()
+        subtitle = tk.Label(header, text="Play against the computer",
+                            font=("Segoe UI", 10), bg="#1a1a2e", fg="#a0a0a0")
+        subtitle.pack()
+
+        # Engine status
+        self.engine_status_label = tk.Label(main, text="Checking for Stockfish...",
+                                            font=("Segoe UI", 9), bg="#1a1a2e", fg="#ff9800")
+        self.engine_status_label.pack(pady=(0, 10))
+
+        # Game area: board + sidebar
+        game_frame = tk.Frame(main, bg="#1a1a2e")
+        game_frame.pack(fill=tk.BOTH, expand=True)
+
+        # Board container
+        board_container = tk.Frame(game_frame, bg="#3d2817", padx=4, pady=4)
+        board_container.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10))
+
+        self.board_frame = tk.Frame(board_container, bg="#3d2817")
+        self.board_frame.pack(fill=tk.BOTH, expand=True)
+
+        # Sidebar
+        sidebar = tk.Frame(game_frame, bg="#1a1a2e", width=280)
+        sidebar.pack(side=tk.RIGHT, fill=tk.Y)
+        sidebar.pack_propagate(False)
+
+        self._create_sidebar(sidebar)
+
+        # Bottom: new game controls
+        controls = tk.Frame(main, bg="#1a1a2e")
+        controls.pack(fill=tk.X, pady=(10, 0))
+
+        tk.Label(controls, text="Difficulty:", bg="#1a1a2e", fg="#a0a0a0",
+                 font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=(0, 5))
+        self.difficulty_var = tk.StringVar(value="medium")
+        diff_menu = ttk.Combobox(controls, textvariable=self.difficulty_var,
+                                  values=["easy", "medium", "hard"], state="readonly", width=10)
+        diff_menu.pack(side=tk.LEFT, padx=(0, 15))
+        diff_menu.bind("<<ComboboxSelected>>", self._on_difficulty_change)
+
+        tk.Label(controls, text="Play as:", bg="#1a1a2e", fg="#a0a0a0",
+                 font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=(0, 5))
+        self.color_var = tk.StringVar(value="White")
+        color_menu = ttk.Combobox(controls, textvariable=self.color_var,
+                                   values=["White", "Black"], state="readonly", width=10)
+        color_menu.pack(side=tk.LEFT, padx=(0, 15))
+
+        new_game_btn = tk.Button(controls, text="Start New Game", command=self._start_new_game,
+                                  bg="#e94560", fg="white", font=("Segoe UI", 10, "bold"),
+                                  relief=tk.FLAT, padx=20, pady=8, cursor="hand2")
+        new_game_btn.pack(side=tk.RIGHT)
+
+    def _create_sidebar(self, parent):
+        # Game status
+        status_frame = tk.Frame(parent, bg="#0f3460", padx=12, pady=10)
+        status_frame.pack(fill=tk.X, pady=(0, 10))
+        tk.Label(status_frame, text="GAME STATUS", font=("Segoe UI", 9, "bold"),
+                 bg="#0f3460", fg="#a0a0a0").pack(anchor=tk.W)
+        self.status_label = tk.Label(status_frame, text="Click 'Start New Game' to begin",
+                                      font=("Segoe UI", 11), bg="#16213e", fg="#eaeaea",
+                                      padx=8, pady=6)
+        self.status_label.pack(fill=tk.X, pady=(5, 0))
+
+        # Move list
+        moves_frame = tk.Frame(parent, bg="#0f3460", padx=12, pady=10)
+        moves_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        tk.Label(moves_frame, text="MOVES", font=("Segoe UI", 9, "bold"),
+                 bg="#0f3460", fg="#a0a0a0").pack(anchor=tk.W)
+        self.move_text = tk.Text(moves_frame, height=10, bg="#16213e", fg="#eaeaea",
+                                  font=("Courier", 10), relief=tk.FLAT, wrap=tk.WORD)
+        self.move_text.pack(fill=tk.BOTH, expand=True, pady=(5, 0))
+
+        # Captured pieces
+        captured_frame = tk.Frame(parent, bg="#0f3460", padx=12, pady=10)
+        captured_frame.pack(fill=tk.X)
+        tk.Label(captured_frame, text="CAPTURED", font=("Segoe UI", 9, "bold"),
+                 bg="#0f3460", fg="#a0a0a0").pack(anchor=tk.W)
+        self.captured_user_label = tk.Label(captured_frame, text="By you: ",
+                                             font=("Segoe UI", 10), bg="#0f3460", fg="#eaeaea")
+        self.captured_user_label.pack(anchor=tk.W, pady=(5, 0))
+        self.captured_bot_label = tk.Label(captured_frame, text="By bot: ",
+                                            font=("Segoe UI", 10), bg="#0f3460", fg="#eaeaea")
+        self.captured_bot_label.pack(anchor=tk.W, pady=(2, 0))
+
+    def _create_board(self):
+        for row in self.board_frame.winfo_children():
+            row.destroy()
+
+        # Board is 8x8, row 0 = rank 8 (top), row 7 = rank 1 (bottom)
+        for row in range(8):
+            row_frame = tk.Frame(self.board_frame, bg="#3d2817")
+            row_frame.pack(fill=tk.X, expand=True)
+            for col in range(8):
+                is_light = (row + col) % 2 == 0
+                bg = "#f0d9b5" if is_light else "#b58863"
+                sq_name = chess.square_name(chess.square(col, 7 - row))
+                btn = tk.Button(row_frame, text="", width=6, height=2,
+                                bg=bg, fg="#000000", font=("Segoe UI", 28),
+                                relief=tk.FLAT, cursor="hand2",
+                                command=lambda r=row, c=col: self._on_square_click(r, c))
+                btn.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+                btn.sq_row = row
+                btn.sq_col = col
+                btn.sq_name = sq_name
+
+    def _on_square_click(self, row, col):
+        if not self.game_active or self.thinking:
+            return
+        if self.board.turn != self.player_color:
+            return
+
+        square = chess.square(col, 7 - row)
+        piece = self.board.piece_at(square)
+
+        if self.selected_square is not None:
+            # Check if this is a valid destination
+            for move in self.legal_moves:
+                if move.to_square == square:
+                    if move.promotion:
+                        self._show_promotion_dialog(move)
+                    else:
+                        self._make_user_move(move)
+                    return
+
+            # Clicked on another own piece — reselect
+            if piece and piece.color == self.player_color:
+                self.selected_square = square
+                self.legal_moves = [m for m in self.board.legal_moves if m.from_square == square]
+                self._update_board()
+                return
+
+            # Deselect
+            self.selected_square = None
+            self.legal_moves = []
+            self._update_board()
+            return
+
+        # Select a piece
+        if piece and piece.color == self.player_color:
+            self.selected_square = square
+            self.legal_moves = [m for m in self.board.legal_moves if m.from_square == square]
+            self._update_board()
+
+    def _show_promotion_dialog(self, move):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Promote Pawn")
+        dialog.geometry("300x120")
+        dialog.configure(bg="#0f3460")
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        tk.Label(dialog, text="Promote to:", font=("Segoe UI", 12, "bold"),
+                 bg="#0f3460", fg="#eaeaea").pack(pady=10)
+
+        btn_frame = tk.Frame(dialog, bg="#0f3460")
+        btn_frame.pack(pady=10)
+
+        for piece_type, symbol in [("q", "♕"), ("r", "♖"), ("b", "♗"), ("n", "♘")]:
+            btn = tk.Button(btn_frame, text=symbol, font=("Segoe UI", 24),
+                            bg="#16213e", fg="#eaeaea", width=3, height=1,
+                            relief=tk.FLAT, cursor="hand2",
+                            command=lambda pt=piece_type: self._handle_promotion(move, pt, dialog))
+            btn.pack(side=tk.LEFT, padx=5)
+
+    def _handle_promotion(self, move, piece_type, dialog):
+        dialog.destroy()
+        promotion_map = {"q": chess.QUEEN, "r": chess.ROOK, "b": chess.BISHOP, "n": chess.KNIGHT}
+        move.promotion = promotion_map[piece_type]
+        self._make_user_move(move)
+
+    def _make_user_move(self, move):
+        try:
+            self.board.push(move)
+        except Exception as e:
+            print(f"Illegal move: {e}")
+            return
+
+        self.selected_square = None
+        self.legal_moves = []
+        self._update_board()
+        self._update_move_list()
+        self._update_captured()
+        self._update_status()
+
+        if self.board.is_game_over():
+            self._end_game()
+            return
+
+        self.thinking = True
+        self._update_status()
+        threading.Thread(target=self._bot_turn, daemon=True).start()
+
+    def _bot_turn(self):
+        move = None
+
+        if self.use_stockfish and self.stockfish_engine:
+            try:
+                depth_map = {"easy": 8, "medium": 14, "hard": 18}
+                depth = depth_map.get(self.difficulty, 14)
+                info = self.stockfish_engine.analyse(self.board, chess.engine.Limit(depth=depth))
+                move = info["pv"][0] if info.get("pv") else None
+            except Exception as e:
+                print(f"Stockfish error: {e}")
+                self.use_stockfish = False
+                self.root.after(0, lambda: self.engine_status_label.config(text="⚠ Using built-in engine", fg="#ff9800"))
+
+        if move is None:
+            self.simple_bot.difficulty = self.difficulty
+            move = self.simple_bot.get_move(self.board)
+
+        self.move_queue.put(move)
+        self.root.after(100, self._process_bot_move)
+
+    def _process_bot_move(self):
+        try:
+            move = self.move_queue.get_nowait()
+        except queue.Empty:
+            self.thinking = False
+            self._update_status()
+            return
+
+        self.thinking = False
+        if move is None:
+            self._update_status()
+            return
+
+        try:
+            self.board.push(move)
+        except Exception as e:
+            print(f"Bot illegal move: {e}")
+            self._update_status()
+            return
+
+        self._update_board()
+        self._update_move_list()
+        self._update_captured()
+        self._update_status()
+
+        if self.board.is_game_over():
+            self._end_game()
+
+    def _update_board(self):
+        for row in self.board_frame.winfo_children():
+            for btn in row.winfo_children():
+                r, c = btn.sq_row, btn.sq_col
+                square = chess.square(c, 7 - r)
+                piece = self.board.piece_at(square)
+                is_light = (r + c) % 2 == 0
+                bg = "#f0d9b5" if is_light else "#b58863"
+
+                # Highlight last move
+                if self.board.move_stack:
+                    last = self.board.move_stack[-1]
+                    if square in (last.from_square, last.to_square):
+                        bg = "#f7ec74"
+
+                # Highlight selected
+                if self.selected_square == square:
+                    bg = "#ffd700"
+
+                # Highlight valid moves
+                is_valid = any(m.to_square == square for m in self.legal_moves)
+                if is_valid:
+                    bg = "#a8d08d" if not piece else "#e57373"
+
+                # Highlight check
+                if self.board.is_check() and piece and piece.piece_type == chess.KING:
+                    bg = "#ff6b6b"
+
+                btn.config(bg=bg)
+
+                if piece:
+                    symbol = PIECE_SYMBOLS[piece.piece_type]["w" if piece.color == chess.WHITE else "b"]
+                    fg = "#ffffff" if piece.color == chess.WHITE else "#1a1a1a"
+                    btn.config(text=symbol, fg=fg)
+                else:
+                    btn.config(text="", fg="#000000")
+
+    def _update_status(self):
+        if self.thinking:
+            self.status_label.config(text="Bot is thinking...", fg="#ffd700")
+            return
+
+        if self.board.is_checkmate():
+            winner = "Black" if self.board.turn == chess.WHITE else "White"
+            self.status_label.config(text=f"Checkmate! {winner} wins", fg="#4caf50")
+        elif self.board.is_stalemate():
+            self.status_label.config(text="Draw (stalemate)", fg="#4caf50")
+        elif self.board.is_insufficient_material():
+            self.status_label.config(text="Draw (insufficient material)", fg="#4caf50")
+        elif self.board.is_threefold_repetition():
+            self.status_label.config(text="Draw (threefold repetition)", fg="#4caf50")
+        elif self.board.can_claim_fifty_moves():
+            self.status_label.config(text="Draw (50-move rule)", fg="#4caf50")
+        elif self.board.is_check():
+            turn_text = "Your turn" if self.board.turn == self.player_color else "Bot turn"
+            self.status_label.config(text=f"{turn_text} — Check!", fg="#e94560")
+        else:
+            turn_text = "Your turn" if self.board.turn == self.player_color else "Bot turn"
+            self.status_label.config(text=turn_text, fg="#eaeaea")
+
+    def _update_move_list(self):
+        self.move_text.config(state=tk.NORMAL)
+        self.move_text.delete(1.0, tk.END)
+
+        if not self.board.move_stack:
+            self.move_text.insert(tk.END, "No moves yet")
+        else:
+            for i in range(0, len(self.board.move_stack), 2):
+                move_num = i // 2 + 1
+                white_san = self.board.san(self.board.move_stack[i])
+                line = f"{move_num}. {white_san}"
+                if i + 1 < len(self.board.move_stack):
+                    black_san = self.board.san(self.board.move_stack[i + 1])
+                    line += f"  {black_san}"
+                self.move_text.insert(tk.END, line + "\n")
+            self.move_text.see(tk.END)
+
+        self.move_text.config(state=tk.DISABLED)
+
+    def _update_captured(self):
+        captured_white = []  # White pieces captured by black
+        captured_black = []  # Black pieces captured by white
+
+        temp_board = chess.Board()
+        for move in self.board.move_stack:
+            captured = temp_board.piece_at(move.to_square)
+            if captured and not temp_board.is_en_passant(move):
+                if captured.color == chess.WHITE:
+                    captured_white.append(captured.piece_type)
+                else:
+                    captured_black.append(captured.piece_type)
+            temp_board.push(move)
+
+        def symbols(pieces):
+            return "".join(PIECE_SYMBOLS[pt]["b" if pt in captured_black else "w"] for pt in pieces)
+
+        # Player captures opponent pieces
+        if self.player_color == chess.WHITE:
+            user_captured = captured_black
+            bot_captured = captured_white
+        else:
+            user_captured = captured_white
+            bot_captured = captured_black
+
+        user_syms = "".join(PIECE_SYMBOLS[pt]["b" if self.player_color == chess.WHITE else "w"] for pt in user_captured)
+        bot_syms = "".join(PIECE_SYMBOLS[pt]["w" if self.player_color == chess.WHITE else "b"] for pt in bot_captured)
+
+        self.captured_user_label.config(text=f"By you: {user_syms}")
+        self.captured_bot_label.config(text=f"By bot: {bot_syms}")
+
+    def _start_new_game(self):
+        self.difficulty = self.difficulty_var.get()
+        self.player_color = chess.WHITE if self.color_var.get() == "White" else chess.BLACK
+        self.bot_color = chess.BLACK if self.player_color == chess.WHITE else chess.WHITE
+
+        self.board = chess.Board()
+        self.selected_square = None
+        self.legal_moves = []
+        self.game_active = True
+        self.thinking = False
+        self.simple_bot.difficulty = self.difficulty
+
+        self._create_board()
+        self._update_board()
+        self._update_move_list()
+        self._update_captured()
+        self._update_status()
+
+        # If bot plays first
+        if self.board.turn == self.bot_color:
+            self.thinking = True
+            self._update_status()
+            threading.Thread(target=self._bot_turn, daemon=True).start()
+
+    def _on_difficulty_change(self, event):
+        self.simple_bot.difficulty = self.difficulty_var.get()
+
+    def _end_game(self):
+        self.game_active = False
+        result = self.board.result()
+        if result == "1-0":
+            winner = "You" if self.player_color == chess.WHITE else "Bot"
+        elif result == "0-1":
+            winner = "You" if self.player_color == chess.BLACK else "Bot"
+        else:
+            winner = None
+
+        if winner:
+            messagebox.showinfo("Game Over", f"{winner} wins by checkmate!")
+        else:
+            messagebox.showinfo("Game Over", "Game ended in a draw!")
+
+    def _check_stockfish(self):
+        def check():
+            candidates = [
+                "stockfish", "/usr/games/stockfish", "/usr/local/bin/stockfish",
+                "/opt/homebrew/bin/stockfish", "C:\\stockfish\\stockfish.exe",
+            ]
+            import shutil
+            for path in candidates:
+                resolved = shutil.which(path) if not path.startswith(("/", "C:")) else path
+                if resolved:
+                    try:
+                        import os
+                        if os.path.exists(resolved) or shutil.which(resolved):
+                            engine = chess.engine.SimpleEngine.popen_uci(resolved)
+                            self.stockfish_engine = engine
+                            self.use_stockfish = True
+                            self.root.after(0, lambda: self.engine_status_label.config(
+                                text="✓ Stockfish ready", fg="#4caf50"))
+                            return
+                    except Exception:
+                        pass
+
+            self.root.after(0, lambda: self.engine_status_label.config(
+                text="⚠ Stockfish not found — using built-in engine", fg="#ff9800"))
+
+        threading.Thread(target=check, daemon=True).start()
+
+    def on_close(self):
+        if self.stockfish_engine:
+            try:
+                self.stockfish_engine.quit()
+            except Exception:
+                pass
+        self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    app = ChessApp(root)
+    root.protocol("WM_DELETE_WINDOW", app.on_close)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
