@@ -425,6 +425,10 @@ const Chess = (() => {
       const legal = [];
 
       for (const move of pseudoLegal) {
+        // Never allow king captures — the game ends at checkmate
+        const target = this.getPiece(move.to[0], move.to[1]);
+        if (target && target.type === 'k') continue;
+
         const undo = this.makeMoveInternal(move);
         if (!this.inCheck(color)) {
           legal.push(move);
@@ -552,6 +556,20 @@ const Chess = (() => {
     // Make a move and switch turns
     makeMove(move) {
       const color = this.turn;
+
+      // Validate the move is legal before applying
+      const legalMoves = this.getLegalMoves(color);
+      const isLegal = legalMoves.some(m =>
+        m.from[0] === move.from[0] && m.from[1] === move.from[1] &&
+        m.to[0] === move.to[0] && m.to[1] === move.to[1] &&
+        (m.promotion || null) === (move.promotion || null) &&
+        (m.isCastle || null) === (move.isCastle || null) &&
+        (m.isEnPassant || false) === (move.isEnPassant || false)
+      );
+      if (!isLegal) {
+        throw new Error(`Illegal move: ${JSON.stringify(move)}`);
+      }
+
       const undo = this.makeMoveInternal(move);
 
       this.history.push({

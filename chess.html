@@ -497,6 +497,8 @@
       const pseudoLegal = this.generateMoves(color);
       const legal = [];
       for (const move of pseudoLegal) {
+        const target = this.getPiece(move.to[0], move.to[1]);
+        if (target && target.type === 'k') continue;
         const undo = this.makeMoveInternal(move);
         if (!this.inCheck(color)) legal.push(move);
         this.undoMoveInternal(undo);
@@ -587,6 +589,15 @@
 
     makeMove(move) {
       const color = this.turn;
+      const legalMoves = this.getLegalMoves(color);
+      const isLegal = legalMoves.some(m =>
+        m.from[0] === move.from[0] && m.from[1] === move.from[1] &&
+        m.to[0] === move.to[0] && m.to[1] === move.to[1] &&
+        (m.promotion || null) === (move.promotion || null) &&
+        (m.isCastle || null) === (move.isCastle || null) &&
+        (m.isEnPassant || false) === (move.isEnPassant || false)
+      );
+      if (!isLegal) throw new Error('Illegal move: ' + JSON.stringify(move));
       this.makeMoveInternal(move);
       this.history.push({ move: { ...move }, color });
       this.turn = color === WHITE ? BLACK : WHITE;
